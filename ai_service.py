@@ -22,6 +22,16 @@ logger = logging.getLogger(__name__)
 load_dotenv()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 OPENAI_MODEL = os.getenv("OPENAI_MODEL")
+LANGFUSE_TRACING_ENABLED = os.getenv(
+    "LANGFUSE_TRACING_ENABLED", "false"
+).strip().lower() in {
+    "1",
+    "true",
+    "yes",
+}
+LANGFUSE_PUBLIC_KEY = os.getenv("LANGFUSE_PUBLIC_KEY")
+LANGFUSE_SECRET_KEY = os.getenv("LANGFUSE_SECRET_KEY")
+LANGFUSE_CLIENT_ACTIVE = False
 
 
 class LLMConfigurationError(RuntimeError):
@@ -34,10 +44,77 @@ class LLMProviderError(RuntimeError):
 
 @lru_cache(maxsize=1)
 def get_openai_client() -> OpenAI:
-    """Create the client on first use."""
+    """Create a standard or Langfuse-instrumented OpenAI client on first use."""
+    global LANGFUSE_CLIENT_ACTIVE
+
     if not OPENAI_API_KEY or not OPENAI_API_KEY.strip():
         raise LLMConfigurationError("LLM key is not configured")
-    return OpenAI(api_key=OPENAI_API_KEY)
+
+    if not is_langfuse_tracing_enabled():
+        LANGFUSE_CLIENT_ACTIVE = False
+        if LANGFUSE_TRACING_ENABLED:
+            logger.warning(
+                "Langfuse tracing is enabled but its API keys are missing; tracing is off."
+            )
+        return OpenAI(api_key=OPENAI_API_KEY)
+
+    # Import after load_dotenv() so the wrapper sees credentials from the project .env.
+    try:
+        from langfuse.openai import OpenAI as LangfuseOpenAI
+
+        client = LangfuseOpenAI(api_key=OPENAI_API_KEY)
+        LANGFUSE_CLIENT_ACTIVE = True
+        return client
+    except Exception as error:
+        LANGFUSE_CLIENT_ACTIVE = False
+        logger.warning(
+            "Could not initialize Langfuse tracing (%s); proceeding without tracing.",
+            type(error).__name__,
+        )
+        return OpenAI(api_key=OPENAI_API_KEY)
+
+
+def is_langfuse_tracing_enabled() -> bool:
+    """Return whether tracing is opted in and usable Langfuse keys are configured."""
+    public_key = (LANGFUSE_PUBLIC_KEY or "").strip()
+    secret_key = (LANGFUSE_SECRET_KEY or "").strip()
+    return bool(
+        LANGFUSE_TRACING_ENABLED
+        and public_key
+        and secret_key
+        and not public_key.lower().startswith("replace-with-")
+        and not secret_key.lower().startswith("replace-with-")
+    )
+
+
+def flush_langfuse() -> None:
+    """Flush queued Langfuse events on app shutdown without blocking teardown on errors."""
+    if not LANGFUSE_CLIENT_ACTIVE:
+        return
+
+    try:
+        from langfuse import get_client
+
+        get_client().flush()
+    except Exception as error:
+        logger.warning(
+            "Could not flush Langfuse events during shutdown (%s).",
+            type(error).__name__,
+        )
+
+
+def _langfuse_call_options(session_id: str | None, operation: str) -> dict:
+    if not LANGFUSE_CLIENT_ACTIVE:
+        return {}
+
+    metadata = {"langfuse_tags": ["aac-practice", operation]}
+    if session_id:
+        metadata["langfuse_session_id"] = session_id
+    observation_name = {
+        "question-generation": "generate-practice-questions",
+        "session-review": "generate-session-review",
+    }[operation]
+    return {"name": observation_name, "metadata": metadata}
 
 
 def validate_questions(
@@ -95,6 +172,7 @@ def generate_questions(
     location: str | None,
     age_band: str,
     available_vocabulary: list[UserSymbolResponse],
+    langfuse_session_id: str | None = None,
 ) -> GeneratedQuestionBatch:
     """Asks LLM to generate practice session questions."""
     client = get_openai_client()
@@ -160,6 +238,7 @@ def generate_questions(
             replies. The options also repeat symbols from the question, and Eat does not
             answer it. Fix: ask "What would you like to eat?" with one food among unrelated options.
         """
+
     symbol_catalog = data_manager.prompt_catalog(db)
     vocabulary_for_prompt = [
         {
@@ -176,7 +255,7 @@ def generate_questions(
         "communicate with their touch-screen communication device (AAC, symbol-based). "
         "You write short, concrete practice questions that train the person to find and "
         "select the right symbols for everyday situations. "
-        f"You create exactly {SESSION_QUESTION_COUNT} practice questions."
+        f"You create exactly {SESSION_QUESTION_COUNT} practice questions. "
         "You follow the rules in the user_prompt strictly."
     )
 
@@ -253,8 +332,7 @@ def generate_questions(
             distractors and a less direct cue (a situation instead of naming the item).
         14. Fallback: If the vocabulary cannot support a valid question, return fewer
             questions. Never break a rule to reach the count.
-        """ + EXAMPLES
-
+        """  # + EXAMPLES
 
     feedback = None
     for attempt in range(2):
@@ -275,6 +353,10 @@ def generate_questions(
                     {"role": "user", "content": request_prompt},
                 ],
                 response_format=GeneratedQuestionBatch,
+                **_langfuse_call_options(
+                    langfuse_session_id,
+                    "question-generation",
+                ),
             )
 
         except (APIError, APIConnectionError, RateLimitError) as e:
@@ -325,6 +407,7 @@ def generate_questions(
 
 def generate_review(
     summary_information: SummaryInformation,
+    langfuse_session_id: str | None = None,
 ):
     """
     Generate a review from structured summary data.
@@ -409,6 +492,10 @@ def generate_review(
                 {"role": "user", "content": user_prompt},
             ],
             response_format=GeneratedReview,
+            **_langfuse_call_options(
+                langfuse_session_id,
+                "session-review",
+            ),
         )
 
     except (APIError, APIConnectionError, RateLimitError) as e:

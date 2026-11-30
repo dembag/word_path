@@ -6,7 +6,8 @@ sqlalchemy
 psycopg[binary]
 alembic
 pgvector
-openai
+openai>=1.92.0
+langfuse==5.2.0
 python-dotenv
 requests
 Pillow

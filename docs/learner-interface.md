@@ -14,6 +14,10 @@ python -m pip install -r requirements.txt
 
 Configure `.env` in the project directory. For the local PostgreSQL setup, follow [local-database.md](local-database.md) and set `DATABASE_URL` as described there. Set `OPENAI_API_KEY` and `OPENAI_MODEL` to enable question generation. The app can start without an OpenAI key, but it cannot create a new practice session.
 
+## Optional Langfuse tracing
+
+The app can send OpenAI model-call traces to Langfuse. To enable tracing, set `LANGFUSE_TRACING_ENABLED=true` in `.env` and configure your Langfuse public key, secret key, and project base URL. Keep real keys in `.env`; do not commit them or paste them into chat. Langfuse records the full prompts and model responses for question generation and session reviews, along with model, token usage, latency, and errors. Prompts include learner age bands and vocabulary, so use synthetic learner profiles while developing or comparing models. Tracing is off by default and remains off when Langfuse credentials are missing.
+
 Start FastAPI:
 
 ```powershell

@@ -59,7 +59,10 @@ async def lifespan(app: FastAPI):
                 "ALTER TABLE symbols ADD COLUMN owner_user_id INTEGER "
                 "REFERENCES users(user_id) ON DELETE CASCADE"
             ))
-    yield
+    try:
+        yield
+    finally:
+        ai_service.flush_langfuse()
 
 app = FastAPI(lifespan=lifespan)
 
@@ -353,7 +356,10 @@ def practice_page(
                 }
             )
         ui_question["available_symbols"] = []
-        for symbol_id in question.get("available_symbol_ids", []):
+        available_symbol_ids = question.get("available_symbol_ids", []).copy()
+        random.shuffle(available_symbol_ids)
+
+        for symbol_id in available_symbol_ids:
             symbol = symbols_by_id.get(symbol_id)
             if symbol is None:
                 continue
@@ -959,6 +965,12 @@ def start_session(
             detail="No vocabulary found for this user",
         )
 
+    # Use an opaque ID to group the question generation and review traces for
+    # this practice session, without adding learner identifiers to Langfuse.
+    langfuse_session_id = (
+        uuid.uuid4().hex if ai_service.is_langfuse_tracing_enabled() else None
+    )
+
     # ------ Call Question generator ------
     # pass communication_goal, practice_format, location,
     # available_vocabulary, age_band
@@ -970,6 +982,7 @@ def start_session(
             location,
             user.age_band,
             available_vocabulary,
+            langfuse_session_id=langfuse_session_id,
         )
     except (
         ai_service.LLMConfigurationError,
@@ -987,6 +1000,8 @@ def start_session(
             question.model_dump(mode="json") for question in generated_batch.questions
         ],
     }
+    if langfuse_session_id:
+        scenario["langfuse_session_id"] = langfuse_session_id
 
     practice_session = dm.PracticeSession(
         user_id=start_practice_session.user_id,
@@ -1301,7 +1316,10 @@ def end_session(session_id: int, db: Annotated[Session, Depends(get_db)]):
     )
 
     try:
-        generated_review = ai_service.generate_review(summary_information)
+        generated_review = ai_service.generate_review(
+            summary_information,
+            langfuse_session_id=practice_session.scenario.get("langfuse_session_id"),
+        )
     except (
         ai_service.LLMConfigurationError,
         ai_service.LLMProviderError,
