@@ -256,7 +256,7 @@ def generate_questions(
         "You write short, concrete practice questions that train the person to find and "
         "select the right symbols for everyday situations. "
         f"You create exactly {SESSION_QUESTION_COUNT} practice questions. "
-        "You follow the rules in the user_prompt strictly."
+        "You follow the rules in the user prompt strictly."
     )
 
     if location:
@@ -273,66 +273,94 @@ def generate_questions(
             "Use null as the location field."
         )
 
+    if age_band == "0-5":  # use whatever exact value your age_band takes
+        cue_rule = (
+            "Cue: The question may name the answer item directly "
+            '(e.g. "Where is the juice?"). Easy questions name the item; '
+            "hard questions describe a situation or category instead."
+        )
+        easy_cue = "a direct cue that names the item"
+        hard_cue = "an indirect cue that describes a situation or category instead of naming the item"
+    else:
+        cue_rule = (
+            "Cue: The question may name the category or action, or describe the situation, "
+            "but must never name the answer item itself."
+        )
+        easy_cue = "a clear cue that names the category or action"
+        hard_cue = "an indirect cue that describes a situation instead of naming a category or action"
+    
     user_prompt = f"""\
-        # SETTINGS
-        - age_band: {age_band} years old
-        - communication_goal: {communication_goal}
-        - practice_format: {practice_format}
-        - {location_setting}
-        
-        # SYMBOLS
-        Answer options and the correct answer may only use these symbols:
-        - available_vocabulary_ids: {sorted(available_vocabulary_ids)}
-        - available_vocabulary: {vocabulary_for_prompt}
-        
-        Question symbols (the pictures shown with the question text) may use any symbol from:
-        - catalog: {symbol_catalog}
-        
-        # OUTPUT
-        Each question object has these fields:
-        - location: the setting of the question
-        - question_format: "choice"
-        - communication_goal: the goal being practised
-        - question: the question text in plain words, never IDs
-        - question_symbol_ids: ordered list of catalog IDs for the key words of the question.
-          Must not contain the correct answer or any option.
-        - available_symbol_ids: the answer options. IDs from available_vocabulary_ids only.
-        - expected_response: a list with exactly one ID (the ID of the correct answer), 
-          which must be in available_symbol_ids.
-        
-        # RULES
-        
-        ## Symbols
-        1. Never invent IDs, words or symbols.
-           Put symbol IDs only in question_symbol_ids, available_symbol_ids and expected_response. 
-        2. available_symbol_ids must be a subset of available_vocabulary_ids.
-            
-        ## Question text
-        3. Write the question as a natural, grammatical sentence first. Choose
-           question_symbol_ids afterwards from the words in it. Never change the
-           wording of the question to fit available symbols.
-        4. Age fit: Suit the age_band. Max 2 short sentences, max 12 words total, present tense, 
-           concrete and literal. No idioms, sarcasm, metaphors, abstract ideas, double questions, 
-           or personal details (names, family, health).
-        5. Goal: Every question practises communication_goal and nothing else.
-        6. Do not ask yes/no questions.
-        7. {location_rule}
-        8. Tone: Neutral and encouraging. Never mention failure, mistakes, or distressing topics.
-        
-        ## Answer options
-        9. Each question has 1 correct symbol and 2-3 distractors.
-        10. Exactly one option answers the question. No distractor may be a reasonable
-           answer. eg. For "What would you like to drink?", include exactly one drink; the rest
-           must be clearly unrelated (e.g. shoe, ball).
-        11. The text in question must make the correct answer clear.
-        
-        ## Across the session
-        12. Variety: Every question uses a different target symbol and a different situation.
-        13. Order: Easy to hard. Start with 2 distractors and a direct cue; end with 3
-            distractors and a less direct cue (a situation instead of naming the item).
-        14. Fallback: If the vocabulary cannot support a valid question, return fewer
-            questions. Never break a rule to reach the count.
-        """  # + EXAMPLES
+    # SETTINGS
+    - age_band: {age_band} years old
+    - communication_goal: {communication_goal}
+    - practice_format: {practice_format}
+    - {location_setting}
+
+    # SYMBOLS
+    Answer options and the correct answer may only use these symbols:
+    - available_vocabulary_ids: {sorted(available_vocabulary_ids)}
+    - available_vocabulary: {vocabulary_for_prompt}
+
+    Question symbols (the pictures shown with the question text) may use any symbol from:
+    - catalog: {symbol_catalog}
+
+    # OUTPUT
+    Each question object has these fields:
+    - location: the setting of the question
+    - question_format: "choice"
+    - communication_goal: the goal being practised
+    - question: the question text in plain words, never IDs
+    - question_symbol_ids: ordered list of catalog IDs for the key words of the question
+    - available_symbol_ids: the answer options (IDs from available_vocabulary_ids only)
+    - expected_response: a list with exactly one ID, the correct answer, which must be in available_symbol_ids
+
+    # RULES
+
+    ## Symbols
+    1. Never invent IDs, words or symbols. Put IDs only in question_symbol_ids,
+       available_symbol_ids and expected_response.
+    2. available_symbol_ids must be a subset of available_vocabulary_ids.
+    3. question_symbol_ids must never include the correct answer or any answer option.
+       The question symbols show the situation, never the answer.
+
+    ## Question text
+    4. Write the question as a natural, grammatical sentence first. Choose
+       question_symbol_ids afterwards from the words in it. Never change the
+       wording of the question to fit available symbols.
+    5. Age fit: Match the age_band in topic, situation and tone. Use no childish
+       scenarios for teens and adults, and no abstract scenarios for young children.
+       Max 2 short sentences and max 15 words in total. Concrete and literal: no idioms,
+       sarcasm, metaphors, abstract ideas or double questions. No personal details
+       (names, family, health).
+    6. Goal: Every question practises communication_goal and nothing else. Use these patterns:
+       - requesting: the person wants or needs something (an item, an action, help).
+       - sharing information: the person tells or comments on something they see or know.
+       - social interaction: greeting, farewell, thanks, polite exchanges.
+       - communication repair: the listener did not hear or understand, or the person
+         needs to ask for repetition, clarification or a pause. Describe the
+         situation neutrally; nobody is at fault.
+    7. Do not ask yes/no questions.
+    8. {location_rule}
+    9. Tone: Neutral and encouraging. Avoid distressing topics.
+
+    ## Answer options
+    10. Each question has 1 correct symbol and 2-3 distractors.
+    11. Exactly one option answers the question. Distractors may be related to the topic
+    or similar to the answer, but none may be a reasonable answer to this question.
+    Check each distractor against the exact wording of the question.
+    Example: for "What do you want to drink?", the correct answer is "juice" and a
+    distractor can be "cup" (related, but not a drink). It cannot be "water" (also
+    a drink).
+12. {cue_rule}
+    The question text must make the correct answer clear.
+
+    ## Across the session
+    13. Variety: Every question uses a different target symbol and a different situation.
+    14. Order from easy to hard:
+    - Easy (first questions): 2 distractors and {easy_cue}.
+    - Hard (last questions): 3 distractors and {hard_cue}.
+    - Increase difficulty gradually in between.
+    """  # + EXAMPLES
 
     feedback = None
     for attempt in range(2):
