@@ -11,7 +11,7 @@ import data_manager
 import data_models as dm
 from api_schemas import (
     AnswerRecorded,
-    GeneratedQuestionBatch,
+    PracticeSessionQuestionBatch,
     PracticeSessionResponse,
     PracticeSessionStartResponse,
     StartPracticeSession,
@@ -975,7 +975,7 @@ def start_session(
     # pass communication_goal, practice_format, location,
     # available_vocabulary, age_band
     try:
-        generated_batch: GeneratedQuestionBatch = ai_service.generate_questions(
+        generated_batch: PracticeSessionQuestionBatch = ai_service.generate_questions(
             db,
             communication_goal,
             practice_format,
@@ -1347,14 +1347,7 @@ def end_session(session_id: int, db: Annotated[Session, Depends(get_db)]):
         "location": practice_session.scenario.get("location"),
         "session_status": practice_session.session_status,
         "summary": practice_session.summary,
-        "questions": [
-            {
-                key: value
-                for key, value in question.items()
-                if key != "expected_response"
-            }
-            for question in practice_session.scenario.get("questions", [])
-        ],
+        "questions": practice_session.scenario.get("questions", []),
         "started_at": practice_session.started_at,
         "completed_at": practice_session.completed_at,
     }

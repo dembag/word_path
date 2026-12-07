@@ -4,8 +4,10 @@ from pathlib import Path
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, desc, select
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+from typing import Literal
 
-from api_schemas import UserSymbolResponse
+from api_schemas import UserSymbolResponse, NonBlankStr
+
 
 load_dotenv(Path(__file__).resolve().with_name(".env"))
 
@@ -30,6 +32,7 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 class Base(DeclarativeBase):
     pass
 
+import data_models as dm
 
 # Generates sessions for routes
 def get_db():
@@ -40,7 +43,6 @@ def get_db():
 # ------ User Vocabulary ------
 def get_user_vocabulary(db: Session, user_id: int) -> list[UserSymbolResponse]:
     """Gets a specific users' vocabulary."""
-    import data_models as dm
 
     rows = (
         db.execute(
@@ -116,3 +118,51 @@ def prompt_catalog(
     )
 
     return [dict(row) for row in rows]
+
+
+# Map the words to symbols from the question generator
+def map_word_to_symbol(
+    db: Session,
+    word: NonBlankStr,
+    source: Literal["question", "available_words"],
+    available_ids: list[int] | None = None,
+) -> int:
+    """
+    Resolve a vocabulary word to a unique symbol identifier using the selected lookup
+    scope.
+
+    The lookup is performed against the symbol table and must produce exactly one
+    matching symbol. The selected scope determines whether the search is performed
+    globally or limited to a provided set of eligible symbol identifiers.
+
+    :param db: Database session used to execute the symbol lookup.
+    :param word: Word value to resolve to a symbol identifier.
+    :param source: Lookup scope that determines how matching symbols are searched.
+    :param available_ids: Eligible symbol identifiers used when the lookup scope is
+        limited to available words.
+    :return: Unique symbol identifier matching the supplied lookup criteria.
+    :raises ValueError: If the available symbol identifiers are required but not
+        provided, if the lookup scope is unknown, if no matching symbol is found, or
+        if more than one matching symbol is found.
+    """
+    if source == "question":
+        statement = select(dm.Symbol.symbol_id).where(dm.Symbol.word == word)
+    elif source == "available_words":
+        if available_ids is None:
+            raise ValueError("available_ids is required for learner vocabulary lookup")
+
+        statement = select(dm.Symbol.symbol_id).where(
+            dm.Symbol.word == word,
+            dm.Symbol.symbol_id.in_(available_ids),
+        )
+    else:
+        raise ValueError(f"Unknown symbol lookup source: {source}")
+
+    symbol_ids = db.scalars(statement).all()
+
+    if not symbol_ids:
+        raise ValueError(f"No symbol found for {word}")
+    if len(symbol_ids) > 1:
+        raise ValueError(f"There is more than one entry for this word: {word}")
+
+    return symbol_ids[0]
