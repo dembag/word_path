@@ -76,7 +76,6 @@ def update_user_vocabulary(
     page: str,
 ):
     """Adds a symbol to the user's vocabulary."""
-    import data_models as dm
 
     # Find last position on selected page
     last_symbol = db.scalars(
@@ -105,7 +104,6 @@ def prompt_catalog(
     db: Session,
 ) -> list[dict[str, int | str]]:
     """Return each symbol's ID and word from the symbol catalog."""
-    import data_models as dm
 
     rows = (
         db.execute(
