@@ -12,7 +12,13 @@ python -m venv .venv
 python -m pip install -r requirements.txt
 ```
 
-Configure `.env` in the project directory. For the local PostgreSQL setup, follow [local-database.md](local-database.md) and set `DATABASE_URL` as described there. Set `OPENAI_API_KEY` and `OPENAI_MODEL` to enable question generation. The app can start without an OpenAI key, but it cannot create a new practice session.
+Copy `.env.example` to `.env` if you need to configure AI or tracing settings. The default database is SQLite at `data/word_path.db`; see [local-database.md](local-database.md) for database configuration and migration guidance. Set `OPENAI_API_KEY` and `OPENAI_MODEL` to enable question generation. The app can start without an OpenAI key, but it cannot create a new practice session.
+
+Before starting the app, create or upgrade the database schema:
+
+```powershell
+python -m alembic upgrade head
+```
 
 ## Optional Langfuse tracing
 
@@ -24,7 +30,7 @@ Start FastAPI:
 uvicorn main:app --reload
 ```
 
-Open [http://127.0.0.1:8000](http://127.0.0.1:8000) in Chrome. The first page lists profiles already in the database and has an **Add learner** button for creating a profile. FastAPI creates the database tables and seeds the built-in symbol catalog at startup; it does not create a learner profile or assign vocabulary automatically.
+Open [http://127.0.0.1:8000](http://127.0.0.1:8000) in Chrome. The first page lists profiles already in the database and has an **Add learner** button for creating a profile. The app does not change the database schema at startup. For a new database, run the optional seed ingestion script described in [local-database.md](local-database.md) to populate the shared symbol catalog; this does not create a learner profile or assign vocabulary automatically.
 
 ## Prepare a learner profile
 

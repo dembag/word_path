@@ -1,20 +1,36 @@
-# Local PostgreSQL database
+# Local SQLite database
 
-The app uses PostgreSQL for local development when `DATABASE_URL` points to a PostgreSQL server. Install PostgreSQL 16 or newer using the installer or package manager for your operating system, then start its database service.
+The app uses SQLite by default and stores its database at `data/word_path.db`. No database server is needed. `DATABASE_URL` can override this location; the example `.env` configuration uses the same local SQLite file.
 
-Create a database and user for the project using your local PostgreSQL administration tool. For example, in `psql`:
+## Create or upgrade the schema
 
-```sql
-CREATE USER word_path WITH PASSWORD 'change-me';
-CREATE DATABASE word_path OWNER word_path;
+Run migrations from the project root before starting the app:
+
+```powershell
+python -m alembic upgrade head
 ```
 
-Copy `.env.example` to `.env` if needed, then set `DATABASE_URL` to match the local server credentials:
+Alembic creates the schema for a new database and applies pending migrations to an existing versioned database. The app does not create or alter tables at startup.
 
-```text
-DATABASE_URL=postgresql+psycopg://word_path:change-me@localhost:5432/word_path
+For a database created by an older version of the app that has data but no Alembic revision, stop the app and make a backup first. Only use this baseline for a database that already has the current project tables, including `symbols.owner_user_id` with its user foreign key and the `user_symbols` primary key `(symbol_id, user_id)`. If the schema differs, do not stamp it; inspect and migrate that schema separately.
+
+For a matching database, mark it at the baseline and apply later migrations:
+
+```powershell
+python -m alembic stamp 4663730c482f
+python -m alembic upgrade head
 ```
 
-Start the FastAPI app as described in [learner-interface.md](learner-interface.md). The app creates its tables during startup and seeds the built-in symbol catalog.
+Do not stamp a fresh database. Stamping records a revision without applying the baseline's table-creation operations.
 
-To remove the local database, use your PostgreSQL administration tool to drop the `word_path` database. This permanently deletes its data.
+## Populate the shared symbol catalog
+
+Schema migrations do not download or seed catalog symbols. To populate the catalog and its image files, run the seed ingestion script from the project root:
+
+```powershell
+python scripts/ingest_seed_symbols.py
+```
+
+## Remove the local database
+
+Stop the app, then delete `data/word_path.db` to remove local learner and session data. This permanently deletes that database's data.

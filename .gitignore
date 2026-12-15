@@ -4,5 +4,4 @@ notes.md
 prototype
 .venv/
 *.db
-tests
 data
