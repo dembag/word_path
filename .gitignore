@@ -1,8 +1,9 @@
 .env
+.idea/
+.pytest-tmp*/
+.venv/
 __pycache__
 notes.md
 prototype
-.venv/
 *.db
-tests
 data

@@ -46,11 +46,11 @@ class User(Base):
 class UserSymbol(Base):
     __tablename__ = "user_symbols"
 
-    user_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("users.user_id"), primary_key=True, nullable=False,
-    )
     symbol_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("symbols.symbol_id"), primary_key=True, nullable=False,
+    )
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.user_id"), primary_key=True, nullable=False,
     )
     page: Mapped[str] = mapped_column(String(20), nullable=False)
     position: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -74,7 +74,13 @@ class Symbol(Base):
     # Formatted symbol credits, eg. 'Author: <name>; source: <name>; licence: <licence_code>'
     attribution: Mapped[str | None] = mapped_column(String(200), nullable=True, )
     owner_user_id: Mapped[int | None] = mapped_column(
-        Integer, ForeignKey("users.user_id", ondelete="CASCADE"), nullable=True
+        Integer,
+        ForeignKey(
+            "users.user_id",
+            ondelete="CASCADE",
+            name="fk_symbols_owner_user_id_users",
+        ),
+        nullable=True,
     )
 
 

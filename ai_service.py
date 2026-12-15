@@ -4,12 +4,16 @@ import os
 import textwrap
 from functools import lru_cache
 
+
 import data_manager
 from api_schemas import (
     SESSION_QUESTION_COUNT,
     GeneratedQuestion,
     GeneratedQuestionBatch,
     GeneratedReview,
+    LearnerQuestion,
+    PracticeSessionQuestion,
+    PracticeSessionQuestionBatch,
     SummaryInformation,
     UserSymbolResponse,
 )
@@ -17,6 +21,7 @@ from dotenv import load_dotenv
 from openai import APIConnectionError, APIError, OpenAI, RateLimitError
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
+
 
 logger = logging.getLogger(__name__)
 load_dotenv()
@@ -118,51 +123,132 @@ def _langfuse_call_options(session_id: str | None, operation: str) -> dict:
 
 
 def validate_questions(
-    questions: list[GeneratedQuestion],
-    approved_symbol_ids: set[int],
+    questions: list[PracticeSessionQuestion],
+    catalog_symbol_ids: set[int],
+    available_vocabulary_ids: set[int],
     communication_goal: str,
     practice_format: str,
     location: str | None,
-) -> list[GeneratedQuestion]:
-    """Ensures the question symbols are available in the user's vocabulary."""
-    approved = set(approved_symbol_ids)
+) -> list[PracticeSessionQuestion]:
+    """Validate mapped questions against the catalog and learner vocabulary."""
+    for question in questions:
+        question_ids = set(question.question_symbol_ids)
+        answer_ids = set(question.available_symbol_ids)
+        expected_ids = set(question.expected_response)
 
-    for i, question in enumerate(questions, start=1):
-        referenced_ids = (
-            set(question.question_symbol_ids)
-            | set(question.available_symbol_ids)
-            | set(question.expected_response)
-        )
-
-        outside_ids = referenced_ids - approved
-        if outside_ids:
+        if len(question.expected_response) != 1:
             raise ValueError(
-                f"Question {i} uses unapproved symbol IDs: {sorted(outside_ids)}"
+                f"Question {question.question_id} must have exactly 1 expected_response"
             )
 
-        if not set(question.expected_response).issubset(question.available_symbol_ids):
+        outside_catalog = question_ids - catalog_symbol_ids
+        if outside_catalog:
             raise ValueError(
-                "Expected response includes a symbol unavailable for this question."
+                f"Question {question.question_id} uses question symbols outside the "
+                f"catalog: {sorted(outside_catalog)}"
+            )
+
+        outside_vocabulary = (answer_ids | expected_ids) - available_vocabulary_ids
+        if outside_vocabulary:
+            raise ValueError(
+                f"Question {question.question_id} uses answer symbols outside the "
+                f"learner's vocabulary: {sorted(outside_vocabulary)}"
+            )
+
+        if not expected_ids.issubset(answer_ids):
+            raise ValueError(
+                f"Question {question.question_id} has an expected response that is "
+                "not among its available options."
             )
 
         if question.question_format != practice_format:
             raise ValueError(
-                f"Question format does not match requested practice format: {practice_format}"
+                f"Question {question.question_id} has format "
+                f"{question.question_format!r}; expected {practice_format!r}."
             )
 
         if question.communication_goal != communication_goal:
             raise ValueError(
-                f"Communication goal does not match requested communication goal: {communication_goal}"
+                f"Question {question.question_id} has communication goal "
+                f"{question.communication_goal!r}; "
+                f"expected {communication_goal!r}."
             )
 
         if question.location != location:
             raise ValueError(
-                f"Location does not match requested session location: {location}"
+                f"Question {question.question_id} has location "
+                f"{question.location!r}; expected {location!r}."
             )
 
-        question.question_id = i
-
     return questions
+
+
+def map_generated_question(
+    db: Session,
+    question_id: int,
+    question: GeneratedQuestion,
+    available_vocabulary: list[UserSymbolResponse],
+) -> PracticeSessionQuestion:
+    """
+    Maps generated question content into learner-facing question data.
+
+    Resolves generated vocabulary terms to symbol identifiers, separates mapped
+    question keywords from mapped answer choices, and prepares the information
+    needed to construct a learner question from generated content.
+
+    :param question: Generated question data containing question keywords and
+        available answer words to be mapped.
+    :param catalog: Catalog data used to relate generated question content to
+        stored symbol or question metadata.
+    :param available_vocabulary: User vocabulary entries that determine which
+        symbols are available for mapping answer choices.
+    :return: Learner question created from the mapped generated question data.
+    """
+
+    available_ids = {symbol.symbol_id for symbol in available_vocabulary}
+    mapped_question_key_words = []
+    mapped_available_words = []
+
+    # Map question_key_words to their symbol_id
+    for word in question.question_key_words:
+        mapped_word_id = data_manager.map_word_to_symbol(
+            db,
+            word,
+            source="question",
+            available_ids=None,
+        )
+        mapped_question_key_words.append(mapped_word_id)
+
+    # Map available_words to their symbol_id
+    word_to_id = {}
+    for word in question.available_words:
+        # Check if word is in user's vocabulary
+        mapped_word_id = data_manager.map_word_to_symbol(
+            db,
+            word,
+            source="available_words",
+            available_ids=list(available_ids),
+        )
+        mapped_available_words.append(mapped_word_id)
+        word_to_id[word] = mapped_word_id
+
+    # Map correct_answer
+    mapped_correct_answers = []
+    for word in question.correct_answer:
+        if word not in word_to_id:
+            raise ValueError("correct_answer is not in available_words.")
+        mapped_correct_answers.append(word_to_id[word])
+
+    return PracticeSessionQuestion(
+        question_id=question_id,
+        location=question.location,
+        question_format=question.question_format,
+        communication_goal=question.communication_goal,
+        question=question.question,
+        question_symbol_ids=mapped_question_key_words,
+        available_symbol_ids=mapped_available_words,
+        expected_response=mapped_correct_answers,
+    )
 
 
 def generate_questions(
@@ -173,7 +259,7 @@ def generate_questions(
     age_band: str,
     available_vocabulary: list[UserSymbolResponse],
     langfuse_session_id: str | None = None,
-) -> GeneratedQuestionBatch:
+) -> PracticeSessionQuestionBatch:
     """Asks LLM to generate practice session questions."""
     client = get_openai_client()
 
@@ -240,16 +326,23 @@ def generate_questions(
         """
 
     symbol_catalog = data_manager.prompt_catalog(db)
+    vocabulary_for_question = [
+        {
+            "word": word["word"],
+            "word_class": word["word_class"],
+        }
+        for word in symbol_catalog
+    ]
+
     vocabulary_for_prompt = [
         {
-            "symbol_id": symbol.symbol_id,
             "word": symbol.word,
             "word_class": symbol.word_class,
         }
         for symbol in available_vocabulary
     ]
     available_vocabulary_ids = {symbol.symbol_id for symbol in available_vocabulary}
-
+    catalog_ids = set(symbol["symbol_id"] for symbol in symbol_catalog)
     system_prompt = (
         "You are an experienced speech-language therapist helping a person learn to "
         "communicate with their touch-screen communication device (AAC, symbol-based). "
@@ -288,7 +381,7 @@ def generate_questions(
         )
         easy_cue = "a clear cue that names the category or action"
         hard_cue = "an indirect cue that describes a situation instead of naming a category or action"
-    
+
     user_prompt = f"""\
     # SETTINGS
     - age_band: {age_band} years old
@@ -296,70 +389,73 @@ def generate_questions(
     - practice_format: {practice_format}
     - {location_setting}
 
-    # SYMBOLS
-    Answer options and the correct answer may only use these symbols:
-    - available_vocabulary_ids: {sorted(available_vocabulary_ids)}
+    # VOCABULARY
+    Question key words must be selected from these catalog entries:
+    - question_vocabulary: {vocabulary_for_question}
+    
+    Answer options and the correct answer must be selected from these learner vocabulary entries:
     - available_vocabulary: {vocabulary_for_prompt}
-
-    Question symbols (the pictures shown with the question text) may use any symbol from:
-    - catalog: {symbol_catalog}
-
+    
+    When returning a word from either list, copy its spelling exactly as shown.
+    Do not return symbol IDs.
+    
     # OUTPUT
-    Each question object has these fields:
+    Each question object must have these fields:
     - location: the setting of the question
     - question_format: "choice"
     - communication_goal: the goal being practised
-    - question: the question text in plain words, never IDs
-    - question_symbol_ids: ordered list of catalog IDs for the key words of the question
-    - available_symbol_ids: the answer options (IDs from available_vocabulary_ids only)
-    - expected_response: a list with exactly one ID, the correct answer, which must be in available_symbol_ids
-
+    - question: the question text in plain words
+    - question_key_words: an ordered list of key words that appear in the question. They
+    must match a word value in question_vocabulary.
+    - available_words: the answer options, selected from available_vocabulary
+    - correct_answer: a list containing exactly one word selected from available_words
+    
     # RULES
-
-    ## Symbols
-    1. Never invent IDs, words or symbols. Put IDs only in question_symbol_ids,
-       available_symbol_ids and expected_response.
-    2. available_symbol_ids must be a subset of available_vocabulary_ids.
-    3. question_symbol_ids must never include the correct answer or any answer option.
-       The question symbols show the situation, never the answer.
-
+    
     ## Question text
-    4. Write the question as a natural, grammatical sentence first. Choose
-       question_symbol_ids afterwards from the words in it. Never change the
-       wording of the question to fit available symbols.
-    5. Age fit: Match the age_band in topic, situation and tone. Use no childish
-       scenarios for teens and adults, and no abstract scenarios for young children.
-       Max 2 short sentences and max 15 words in total. Concrete and literal: no idioms,
-       sarcasm, metaphors, abstract ideas or double questions. No personal details
-       (names, family, health).
-    6. Goal: Every question practises communication_goal and nothing else. Use these patterns:
-       - requesting: the person wants or needs something (an item, an action, help).
-       - sharing information: the person tells or comments on something they see or know.
-       - social interaction: greeting, farewell, thanks, polite exchanges.
+    1. Write a natural, grammatical question first. Then choose question_key_words
+       from words that appear in the question. Each question_key_words item MUST match 
+       a word value in question_vocabulary.
+       The question text may use ordinary language; it does not have to consist only of
+       vocabulary list entries.
+    2. Match the age_band in topic, situation, and tone. Avoid childish scenarios for
+       teens and adults, and abstract scenarios for young children.
+    3. Use at most 2 short sentences and 15 words total. Be concrete and literal. Do not
+       use idioms, sarcasm, metaphors, abstract ideas, double questions, or personal
+       details such as names, family, or health.
+    4. Every question practises communication_goal and nothing else. Use these patterns:
+       - requesting: the person wants or needs something (an item, an action, or help)
+       - sharing information: the person tells or comments on something they see or know
+       - social interaction: greeting, farewell, thanks, or polite exchanges
        - communication repair: the listener did not hear or understand, or the person
-         needs to ask for repetition, clarification or a pause. Describe the
-         situation neutrally; nobody is at fault.
-    7. Do not ask yes/no questions.
-    8. {location_rule}
-    9. Tone: Neutral and encouraging. Avoid distressing topics.
-
+         needs to ask for repetition, clarification, or a pause; describe the situation
+         neutrally, with nobody at fault
+    5. Do not ask yes/no questions.
+    6. {location_rule}
+    7. Use a neutral and encouraging tone. Avoid distressing topics.
+    
     ## Answer options
-    10. Each question has 1 correct symbol and 2-3 distractors.
-    11. Exactly one option answers the question. Distractors may be related to the topic
-    or similar to the answer, but none may be a reasonable answer to this question.
-    Check each distractor against the exact wording of the question.
-    Example: for "What do you want to drink?", the correct answer is "juice" and a
-    distractor can be "cup" (related, but not a drink). It cannot be "water" (also
-    a drink).
-12. {cue_rule}
-    The question text must make the correct answer clear.
-
+    8. Include 1 correct answer and 2–3 distractors. Select every option from
+       available_vocabulary.
+    9. Return each option using the exact spelling from available_vocabulary. Do not
+       invent words or change their spelling.
+    10. The word in correct_answer must appear in available_words. Return exactly one 
+        correct answer word.
+    11. Do not repeat words in available_words.
+    12. Exactly one option must answer the question. Distractors may relate to the topic
+        or resemble the answer, but none may also be a reasonable answer. Check each
+        distractor against the exact wording of the question.
+        Example: for "What do you want to drink?", "juice" can be the correct answer and
+        "cup" a distractor. "Water" is not a suitable distractor because it is also a drink.
+    13. {cue_rule}
+    14. The question text must make the correct answer clear.
+    
     ## Across the session
-    13. Variety: Every question uses a different target symbol and a different situation.
-    14. Order from easy to hard:
-    - Easy (first questions): 2 distractors and {easy_cue}.
-    - Hard (last questions): 3 distractors and {hard_cue}.
-    - Increase difficulty gradually in between.
+    15. Every question uses a different target word and a different situation.
+    16. Order questions from easy to hard:
+        - Easy (first questions): 2 distractors and {easy_cue}
+        - Hard (last questions): 3 distractors and {hard_cue}
+        - Increase difficulty gradually in between
     """  # + EXAMPLES
 
     feedback = None
@@ -409,14 +505,25 @@ def generate_questions(
 
         # ------ Validate questions ------
         try:
-            questions = validate_questions(
-                questions,
+            mapped_questions = [
+                map_generated_question(
+                    db,
+                    question_id,
+                    question,
+                    available_vocabulary,
+                )
+                for question_id, question in enumerate(questions, start=1)
+            ]
+
+            mapped_questions = validate_questions(
+                mapped_questions,
+                catalog_ids,
                 available_vocabulary_ids,
                 communication_goal,
                 practice_format,
                 location,
             )
-            return GeneratedQuestionBatch(questions=questions)
+            return PracticeSessionQuestionBatch(questions=mapped_questions)
 
         except ValueError as error:
             logger.warning(

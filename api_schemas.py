@@ -131,15 +131,36 @@ class LearnerQuestion(BaseModel):
         min_length=1,
         description="Answer options: 1 correct symbol + 2-3 distractors",
     )
-
-
-class GeneratedQuestion(LearnerQuestion):
-    # Allows access by dot notation to work eg. user.name
-    model_config = ConfigDict(from_attributes=True)
-
     expected_response: list[int] = Field(
         min_length=1,
-        description="Exactly one ID: the correct answer, which is in available_symbol_ids",
+        description="The symbol that correctly answer the question. Must also be in "
+        "available_symbol_ids",
+    )
+
+
+class GeneratedQuestion(BaseModel):
+    # Allows access by dot notation to work eg. user.name
+    location: NonBlankStr | None = Field(
+        max_length=20,
+        default=None,
+        description="Setting of the question, null if none",
+    )
+    question_format: PracticeFormat
+    communication_goal: CommunicationGoal
+    question: NonBlankStr = Field(
+        description="Question text in plain words, never IDs",
+    )
+    question_key_words: list[NonBlankStr] = Field(
+        min_length=1,
+        description="Ordered key words of the question. ",
+    )
+    available_words: list[NonBlankStr] = Field(
+        min_length=1,
+        description="Answer options: 1 correct answer + 2-3 distractors",
+    )
+    correct_answer: list[NonBlankStr] = Field(
+        min_length=1,
+        description="The correct answer, which is in available_words",
     )
 
 
@@ -175,6 +196,13 @@ class PracticeSessionResponse(PracticeSessionBase):
 
 class PracticeSessionQuestion(LearnerQuestion):
     expected_response: list[int] = Field(min_length=1)
+
+
+class PracticeSessionQuestionBatch(BaseModel):
+    questions: list[PracticeSessionQuestion] = Field(
+        min_length=SESSION_QUESTION_COUNT,
+        max_length=SESSION_QUESTION_COUNT,
+    )
 
 
 class PracticeSessionStartResponse(PracticeSessionResponse):
